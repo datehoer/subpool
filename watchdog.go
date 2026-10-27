@@ -117,6 +117,9 @@ func startWatchdog(conf *Config, hot *pool.HotPool) {
 		for range time.Tick(every) {
 			p := probe{T: time.Now().Unix(), Ms: -1}
 			took, err := check.Check(viaListener)
+			if err != nil { // a slow node fails one try; a stuck listener fails every one
+				took, err = check.Check(viaListener)
+			}
 			wedged := false
 			if err == nil {
 				p.Ms = took.Milliseconds()

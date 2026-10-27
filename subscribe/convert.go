@@ -2,6 +2,7 @@ package subscribe
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -32,10 +33,23 @@ func FormatConvert(line string) (string, error) {
 	case "hy2", "hysteria2":
 		// already glider-compatible URL from clash converter; pass through
 		return line, nil
-	case "vless", "socks", "socks5", "http", "https":
+	case "vless":
+		if q := vlessQuery(line); q.Get("security") == "reality" || q.Get("flow") != "" {
+			return "", fmt.Errorf("unsupported vless with reality or flow")
+		}
+		return line, nil
+	case "socks", "socks5", "http", "https":
 		// pass through — glider may understand some of these as-is
 		return line, nil
 	default:
 		return "", fmt.Errorf("unsupported scheme: %s", scheme)
 	}
+}
+
+func vlessQuery(line string) url.Values {
+	u, err := url.Parse(line)
+	if err != nil {
+		return url.Values{}
+	}
+	return u.Query()
 }

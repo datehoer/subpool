@@ -6,8 +6,14 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
+
+// UserAgent is sent with every subscription request. Panels pick the format by it: a Clash Meta
+// client gets the mihomo config with vless, hysteria2 and REALITY nodes; plain Clash gets only what
+// the old Clash core can dial, sometimes just placeholder nodes.
+var UserAgent = "ClashMetaForAndroid/2.11.5.Meta"
 
 // Source describes one subscription origin.
 type Source struct {
@@ -26,7 +32,8 @@ type Loaded struct {
 
 // LoadAll loads all sources, auto-detects v2rayN base64 list vs Clash YAML,
 // and returns unique glider forward URLs, plus what each source gave (URLs first, then files).
-func LoadAll(urls, files []string) ([]string, []Loaded, error) {
+// prev is the previous load of the same sources: a source that fails keeps the nodes it gave then.
+func LoadAll(urls, files []string, prev []Loaded) ([]string, []Loaded, error) {
 	var sources []Source
 	for _, u := range urls {
 		sources = append(sources, Source{Kind: "url", Path: u})
@@ -34,23 +41,36 @@ func LoadAll(urls, files []string) ([]string, []Loaded, error) {
 	for _, f := range files {
 		sources = append(sources, Source{Kind: "file", Path: f})
 	}
-	return LoadSources(sources)
+	return LoadSources(sources, prev)
 }
 
-// LoadSources loads and converts multiple subscription sources; a failing source is skipped.
-func LoadSources(sources []Source) ([]string, []Loaded, error) {
+// LoadSources loads and converts multiple subscription sources at once. A failing source keeps the
+// nodes it gave in prev, so one failed fetch doesn't drop them (and cut their connections); its Err
+// stays set.
+func LoadSources(sources []Source, prev []Loaded) ([]string, []Loaded, error) {
+	each := make([]Loaded, len(sources))
+	var wg sync.WaitGroup
+	for i, s := range sources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			start := time.Now()
+			nodes, err := LoadSource(s)
+			each[i] = Loaded{Forwards: nodes, Err: err, Took: time.Since(start)}
+		}()
+	}
+	wg.Wait()
+
 	var all []string
 	var lastErr error
-	each := make([]Loaded, len(sources))
-	for i, s := range sources {
-		start := time.Now()
-		nodes, err := LoadSource(s)
-		each[i] = Loaded{Forwards: nodes, Err: err, Took: time.Since(start)}
-		if err != nil {
-			lastErr = err
-			continue
+	for i := range each {
+		if each[i].Err != nil {
+			lastErr = each[i].Err
+			if i < len(prev) {
+				each[i].Forwards = prev[i].Forwards
+			}
 		}
-		all = append(all, nodes...)
+		all = append(all, each[i].Forwards...)
 	}
 	all = uniqueStrings(all)
 	if len(all) == 0 {
@@ -137,8 +157,7 @@ func fetchURL(url string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("链接请求失败！%w", err)
 	}
-	// many panels require a UA
-	req.Header.Set("User-Agent", "ClashForWindows/0.20.39")
+	req.Header.Set("User-Agent", UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("链接请求失败！%w", err)

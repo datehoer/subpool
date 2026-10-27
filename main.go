@@ -99,12 +99,16 @@ func main() {
 	xlog.Infof("[main] shutting down (%v)", sig)
 }
 
+// lastLoad is what each subscription gave at the previous reload; reloads run one at a time.
+var lastLoad []subscribe.Loaded
+
 func reload(hot *pool.HotPool, conf *Config, fatalOnEmpty bool) (err error) {
-	forwards, each, err := subscribe.LoadAll(conf.SubURLs, conf.SubFiles)
+	forwards, each, err := subscribe.LoadAll(conf.SubURLs, conf.SubFiles, lastLoad)
 	defer func() { noteRefresh(len(forwards), each, conf, err) }()
 	if err != nil {
 		return err
 	}
+	lastLoad = each
 	if xlog.CurrentLevel() <= xlog.Debug {
 		for _, f := range forwards {
 			xlog.Debugf("[subscribe] node: %s", f)

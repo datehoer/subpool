@@ -166,7 +166,6 @@ func (p *HotPool) Swap(forwards []string) error {
 	p.cancel = cancel
 	p.fwdrs = fwdrs
 	p.avail = nil
-	p.index = 0
 	p.gen++
 	gen := p.gen
 	p.wrrMu.Lock()
@@ -627,6 +626,9 @@ func (p *HotPool) checkLoop(ctx context.Context, fw *rule.Forwarder, checker che
 			continue
 		}
 		elapsed, err := checker.Check(fw)
+		if ctx.Err() != nil {
+			return // a newer Swap restarted the checks; this result is stale
+		}
 		if err != nil {
 			xlog.Debugf("[节点检测] %s 失败: %v", fw.Addr(), err)
 			fw.Disable()

@@ -12,6 +12,7 @@ import (
 
 	"github.com/datehoer/subpool/pkg/redact"
 	"github.com/datehoer/subpool/pkg/xlog"
+	"github.com/datehoer/subpool/subscribe"
 )
 
 // Config holds CLI options.
@@ -23,6 +24,7 @@ type Config struct {
 	SubFiles        []string
 	RefreshInterval int
 	DialRetries     int
+	UserAgent       string // sent with subscription requests
 
 	// logging
 	LogLevel  string // debug|info|warn|error
@@ -75,6 +77,7 @@ dh: 目的地址哈希(同目标粘滞)`)
 	flag.IntVar(&conf.Strategy.CheckTimeout, "ct", 10, "节点请求超时(秒)")
 	flag.IntVar(&conf.RefreshInterval, "ri", 3600, "订阅自动刷新间隔(秒)，0 表示不自动刷新")
 	flag.IntVar(&conf.DialRetries, "dr", 3, "拨号失败时换节点重试次数(fail-fast)")
+	flag.StringVar(&conf.UserAgent, "ua", subscribe.UserAgent, "拉订阅时的 User-Agent；面板按它决定给哪种格式和哪些节点")
 
 	flag.StringVar(&conf.LogLevel, "level", "info", "日志级别: debug|info|warn|error")
 	flag.StringVar(&conf.LogFile, "log", "", "日志文件路径或目录（按天滚动）；空则只打 stderr")
@@ -111,6 +114,8 @@ dh: 目的地址哈希(同目标粘滞)`)
 		fmt.Fprintf(os.Stderr, "ERROR: log init: %s\n", redact.Text(err.Error()))
 		os.Exit(-1)
 	}
+
+	subscribe.UserAgent = conf.UserAgent
 
 	// glider internal logger: verbose when debug
 	log.Set(xlog.CurrentLevel() <= xlog.Debug, 19)

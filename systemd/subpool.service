@@ -7,6 +7,8 @@ Wants=network-online.target
 # subpool 启动好后发 READY=1，之后定时报平安；超过 WatchdogSec 没报（卡死）就被重启
 Type=notify
 WatchdogSec=120
+# READY 要等第一次订阅加载完；给慢的订阅地址留够时间，免得 systemd 在启动途中把它杀掉
+TimeoutStartSec=300
 WorkingDirectory=/opt/subpool
 ExecStart=/opt/subpool/subpool -config /opt/subpool/subpool.conf
 Restart=always

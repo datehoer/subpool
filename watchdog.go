@@ -18,9 +18,10 @@ import (
 )
 
 // The watchdog fetches the health-check URL through SubPool's own listener every -wi seconds, the
-// path clients take: listener, auth, scheduling and a node. Results are served in /stats. When
-// probes keep failing while nodes still pass their health checks, the process is wedged and exits
-// (-wf) so that systemd restarts it. An empty pool is an upstream outage that a restart can't fix;
+// path clients take: listener, auth, scheduling and a node. Results are served in /stats. A failed
+// probe is fetched again through the pool directly; when that works, the listener is what's broken,
+// and after -wf such failures in a row the process exits so that systemd restarts it. When the pool
+// fails too (an outage upstream or at the target, or no available node) a restart can't help, so
 // it only shows in /stats and /healthz.
 
 type probe struct {
@@ -32,7 +33,7 @@ type probe struct {
 type watchdog struct {
 	mu     sync.Mutex
 	probes []probe // oldest first, one day at most
-	fails  int     // failed probes in a row
+	fails  int     // probes in a row that failed through the listener but not through the pool
 }
 
 var wd watchdog
@@ -69,48 +70,71 @@ func probeTarget(conf *Config) string {
 // probeClient goes through the first listener. Listeners other than http, socks5 and mixed are
 // skipped by dialing through the pool directly.
 func probeClient(listen string, hot *pool.HotPool) *http.Client {
-	tr := &http.Transport{DisableKeepAlives: true}
+	if !strings.Contains(listen, "://") {
+		listen = "mixed://" + listen // as glider reads a listen value without a scheme
+	}
 	u, err := url.Parse(listen)
-	if err == nil && (u.Scheme == "http" || u.Scheme == "mixed" || u.Scheme == "socks5") {
-		host := u.Hostname()
-		if host == "" || host == "0.0.0.0" || host == "::" {
-			host = "127.0.0.1"
-		}
-		scheme := "http"
-		if u.Scheme == "socks5" {
-			scheme = "socks5"
-		}
-		tr.Proxy = http.ProxyURL(&url.URL{Scheme: scheme, User: u.User, Host: net.JoinHostPort(host, u.Port())})
-	} else {
-		tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "mixed" && u.Scheme != "socks5") {
+		return poolClient(hot)
+	}
+	host := u.Hostname()
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	scheme := "http"
+	if u.Scheme == "socks5" {
+		scheme = "socks5"
+	}
+	proxyURL := &url.URL{Scheme: scheme, User: u.User, Host: net.JoinHostPort(host, u.Port())}
+	return &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true, Proxy: http.ProxyURL(proxyURL)},
+		Timeout:   15 * time.Second,
+	}
+}
+
+// poolClient dials through the pool directly, skipping the listener.
+func poolClient(hot *pool.HotPool) *http.Client {
+	tr := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 			c, _, err := hot.Dial(network, addr)
 			return c, err
-		}
+		},
 	}
 	return &http.Client{Transport: tr, Timeout: 15 * time.Second}
+}
+
+func fetch(client *http.Client, target string) error {
+	resp, err := client.Get(target)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	// 407 is our own auth, 502 a failed dial; either way the path is broken
+	if resp.StatusCode == http.StatusProxyAuthRequired || resp.StatusCode >= 500 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func startWatchdog(conf *Config, hot *pool.HotPool) {
 	every := time.Duration(conf.WatchInterval) * time.Second
 	keep := max(1, int(24*time.Hour/every))
 	client := probeClient(conf.Listens[0], hot)
+	direct := poolClient(hot)
 	target := probeTarget(conf)
 	go func() {
 		for range time.Tick(every) {
 			p := probe{T: time.Now().Unix(), Ms: -1}
 			start := time.Now()
-			resp, err := client.Get(target)
-			if err == nil {
-				resp.Body.Close()
-				// 407 is our own auth, 502 a failed dial; either way the path is broken
-				if resp.StatusCode == http.StatusProxyAuthRequired || resp.StatusCode >= 500 {
-					err = fmt.Errorf("HTTP %d", resp.StatusCode)
-				}
-			}
+			err := fetch(client, target)
+			wedged := false
 			if err == nil {
 				p.Ms = time.Since(start).Milliseconds()
 			} else {
 				p.Err = redact.Text(err.Error())
+				_, avail, _ := hot.Stats()
+				wedged = avail > 0 && fetch(direct, target) == nil
 			}
 
 			wd.mu.Lock()
@@ -118,7 +142,7 @@ func startWatchdog(conf *Config, hot *pool.HotPool) {
 			if len(wd.probes) > keep {
 				wd.probes = wd.probes[len(wd.probes)-keep:]
 			}
-			if p.Ms < 0 {
+			if wedged {
 				wd.fails++
 			} else {
 				wd.fails = 0
@@ -126,13 +150,14 @@ func startWatchdog(conf *Config, hot *pool.HotPool) {
 			fails := wd.fails
 			wd.mu.Unlock()
 
-			if p.Ms >= 0 {
-				continue
-			}
-			xlog.Warnf("[watchdog] probe failed (%d in a row): %s", fails, p.Err)
-			if conf.WatchFails > 0 && fails >= conf.WatchFails {
-				if _, avail, _ := hot.Stats(); avail > 0 {
-					xlog.Errorf("[watchdog] %d probes failed while %d nodes pass health checks; exiting for a restart", fails, avail)
+			switch {
+			case err == nil:
+			case !wedged:
+				xlog.Warnf("[watchdog] probe failed, through the pool too: %s", p.Err)
+			default:
+				xlog.Warnf("[watchdog] probe failed through the listener but not the pool (%d in a row): %s", fails, p.Err)
+				if conf.WatchFails > 0 && fails >= conf.WatchFails {
+					xlog.Errorf("[watchdog] the listener failed %d probes in a row while the pool works; exiting for a restart", fails)
 					xlog.Close()
 					os.Exit(1)
 				}

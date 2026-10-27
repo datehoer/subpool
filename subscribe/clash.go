@@ -41,8 +41,9 @@ type ClashProxy struct {
 	// HTTP camouflage (vmess network: http)
 	HTTPOpts map[string]interface{} `yaml:"http-opts"`
 	// Reality / advanced (mostly skipped if unsupported)
-	Flow     string `yaml:"flow"`
-	ClientFP string `yaml:"client-fingerprint"`
+	Flow        string                 `yaml:"flow"`
+	ClientFP    string                 `yaml:"client-fingerprint"`
+	RealityOpts map[string]interface{} `yaml:"reality-opts"`
 	// SSR / Hy2 shared-ish fields
 	Protocol      string `yaml:"protocol"`
 	ProtocolParam string `yaml:"protocol-param"`
@@ -313,6 +314,11 @@ func clashVmess(p ClashProxy) (string, error) {
 func clashVless(p ClashProxy) (string, error) {
 	if p.UUID == "" {
 		return "", fmt.Errorf("vless missing uuid: %s", p.Name)
+	}
+	// glider's vless sends no flow, and a REALITY server answers a plain TLS client as the site it
+	// borrows; such a node would pass the TLS handshake and then fail every request.
+	if p.RealityOpts != nil || p.Flow != "" {
+		return "", fmt.Errorf("unsupported vless with reality or flow (%s)", p.Name)
 	}
 	hostHeader, path := clashWSMeta(p)
 	tlsOn := asBool(p.TLS)

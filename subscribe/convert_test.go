@@ -35,3 +35,23 @@ func TestSS(t *testing.T) {
 		t.Fatalf("unexpected: %s", out)
 	}
 }
+
+func TestFailedSourceKeepsPreviousNodes(t *testing.T) {
+	prev := []Loaded{{Forwards: []string{"ss://aes-256-gcm:p@1.2.3.4:8388"}}}
+	all, each, err := LoadSources([]Source{{Kind: "file", Path: "/nonexistent"}}, prev)
+	if err != nil || len(all) != 1 || each[0].Err == nil || len(each[0].Forwards) != 1 {
+		t.Fatalf("all=%v each=%+v err=%v", all, each, err)
+	}
+	if _, _, err := LoadSources([]Source{{Kind: "file", Path: "/nonexistent"}}, nil); err == nil {
+		t.Fatal("a first load with no nodes must fail")
+	}
+}
+
+func TestRealityVlessSkippedUntilSupported(t *testing.T) {
+	if _, err := FormatConvert("vless://22222222-2222-2222-2222-222222222222@1.2.3.4:443?security=reality&pbk=x&flow=xtls-rprx-vision"); err == nil {
+		t.Fatal("reality vless must be skipped")
+	}
+	if _, err := ClashProxyToForward(ClashProxy{Type: "vless", Server: "1.2.3.4", Port: 443, UUID: "u", TLS: true, RealityOpts: map[string]interface{}{"public-key": "x"}}); err == nil {
+		t.Fatal("reality vless must be skipped")
+	}
+}

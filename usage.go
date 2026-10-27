@@ -32,7 +32,7 @@ subpool -l mixed://:6666 -u "URL" -log ./logs/subpool.log -level info -stats 127
 subpool -config ./subpool.conf
 
 
-协议: socks5 / http / ss / ssr / trojan / vmess / vless / hy2(hysteria2)
+协议: socks5 / http / ss / ssr / trojan / vmess / vless / vless reality(xtls-rprx-vision) / hy2(hysteria2)
 
 订阅: v2rayN base64 列表 · Clash YAML（自动识别）
 

@@ -41,9 +41,9 @@ type ClashProxy struct {
 	// HTTP camouflage (vmess network: http)
 	HTTPOpts map[string]interface{} `yaml:"http-opts"`
 	// Reality / advanced (mostly skipped if unsupported)
-	Flow        string                 `yaml:"flow"`
-	ClientFP    string                 `yaml:"client-fingerprint"`
-	RealityOpts map[string]interface{} `yaml:"reality-opts"`
+	Flow        string       `yaml:"flow"`
+	ClientFP    string       `yaml:"client-fingerprint"`
+	RealityOpts *RealityOpts `yaml:"reality-opts"`
 	// SSR / Hy2 shared-ish fields
 	Protocol      string `yaml:"protocol"`
 	ProtocolParam string `yaml:"protocol-param"`
@@ -54,6 +54,13 @@ type ClashProxy struct {
 	Down          string `yaml:"down"`
 	// misc
 	Username string `yaml:"username"`
+}
+
+// RealityOpts are a vless node's REALITY settings (strings, so a short ID like 0123 stays as is).
+type RealityOpts struct {
+	PublicKey string `yaml:"public-key"`
+	ShortID   string `yaml:"short-id"`
+	MLKEM     bool   `yaml:"support-x25519mlkem768"`
 }
 
 // ParseClashYAML parses Clash config YAML and returns glider forward URLs.
@@ -315,14 +322,16 @@ func clashVless(p ClashProxy) (string, error) {
 	if p.UUID == "" {
 		return "", fmt.Errorf("vless missing uuid: %s", p.Name)
 	}
-	// glider's vless sends no flow, and a REALITY server answers a plain TLS client as the site it
-	// borrows; such a node would pass the TLS handshake and then fail every request.
-	if p.RealityOpts != nil || p.Flow != "" {
-		return "", fmt.Errorf("unsupported vless with reality or flow (%s)", p.Name)
+	if p.RealityOpts != nil {
+		return clashReality(p)
+	}
+	net := strings.ToLower(p.Network)
+	// glider's vless sends no flow and knows only tcp and ws.
+	if p.Flow != "" || (net != "" && net != "tcp" && net != "ws") {
+		return "", fmt.Errorf("unsupported vless with flow %q over %q (%s)", p.Flow, net, p.Name)
 	}
 	hostHeader, path := clashWSMeta(p)
 	tlsOn := asBool(p.TLS)
-	net := strings.ToLower(p.Network)
 	server := p.Server
 	port := anyToString(p.Port)
 	// glider vless basic: vless://uuid@host:port
@@ -341,6 +350,34 @@ func clashVless(p ClashProxy) (string, error) {
 	default:
 		return fmt.Sprintf("vless://%s@%s", p.UUID, joinHostPort(server, p.Port)), nil
 	}
+}
+
+// clashReality converts a vless node behind REALITY for the reality dialer; REALITY carries vless
+// over TCP itself.
+func clashReality(p ClashProxy) (string, error) {
+	if n := strings.ToLower(p.Network); n != "" && n != "tcp" {
+		return "", fmt.Errorf("unsupported vless reality over %s (%s)", n, p.Name)
+	}
+	if p.RealityOpts.PublicKey == "" {
+		return "", fmt.Errorf("vless reality missing public-key: %s", p.Name)
+	}
+	q := url.Values{}
+	q.Set("sni", firstNonEmpty(p.ServerName, p.SNI, p.Server))
+	q.Set("pbk", p.RealityOpts.PublicKey)
+	if p.RealityOpts.ShortID != "" {
+		q.Set("sid", p.RealityOpts.ShortID)
+	}
+	if p.Flow != "" {
+		q.Set("flow", p.Flow)
+	}
+	if p.ClientFP != "" {
+		q.Set("fp", p.ClientFP)
+	}
+	if p.RealityOpts.MLKEM {
+		q.Set("mlkem", "1")
+	}
+	u := &url.URL{Scheme: "reality", User: url.User(p.UUID), Host: joinHostPort(p.Server, p.Port), RawQuery: q.Encode()}
+	return u.String(), nil
 }
 
 func clashTrojan(p ClashProxy) (string, error) {

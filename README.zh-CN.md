@@ -4,13 +4,14 @@
 
 **订阅一键生成 IP 代理池**
 
-把机场 / 代理订阅（v2rayN、Clash YAML）转成本地 HTTP / SOCKS5 代理池，支持轮询、健康检查、定时热更新与 Hysteria2。
+把机场 / 代理订阅（v2rayN、Clash YAML）转成本地 HTTP / SOCKS5 代理池，支持轮询、健康检查、定时热更新、Hysteria2 与 VLESS REALITY。
 
 > 请仅在合法、合规的前提下使用本工具，并遵守当地法律法规与服务条款。不要把真实订阅链接提交到 issue 或 PR。
 
 ## 功能
 
-- 解析常见订阅：VMess / VLESS / SS / SSR / Trojan / Hysteria2 / Clash YAML
+- 解析常见订阅：VMess / VLESS（含 REALITY + xtls-rprx-vision）/ SS / SSR / Trojan / Hysteria2 / Clash YAML
+- 以 Clash Meta 客户端的身份拉订阅，面板会给出 vless、hysteria2 和 REALITY 节点
 - 本地监听：`http://` / `socks5://` / `mixed://`
 - 调度策略：`rr` / `random` / `wrr` / `ha` / `lha` / `dh`
 - 订阅定时刷新、节点健康检查、拨号失败换节点
@@ -18,7 +19,7 @@
 
 ## 要求
 
-- Go 1.22+
+- Go 1.24+
 
 ## 安装
 
@@ -71,6 +72,7 @@ curl -s http://127.0.0.1:9090/healthz
 | `-s` | `rr` `random` `wrr` `ha` `lha` `dh` | `rr` |
 | `-dr` | 拨号失败换节点次数 | `3` |
 | `-ri` | 订阅刷新秒，`0` 关 | `3600` |
+| `-ua` | 拉订阅的 User-Agent，面板按它决定给哪种格式和哪些节点 | `ClashMetaForAndroid/2.11.5.Meta` |
 | `-c` `-ci` `-ct` | 健康检查 URL / 间隔 / 超时 | msft / 600 / 10 |
 | **`-level`** | `debug` `info` `warn` `error` | `info` |
 | **`-log`** | 日志文件或目录（**按天滚动**） | 空=仅 stderr |
@@ -78,7 +80,7 @@ curl -s http://127.0.0.1:9090/healthz
 | **`-access-log`** | 每次拨号访问日志 | `false` |
 | **`-stats`** | 统计 HTTP，如 `127.0.0.1:9090` | 空=关 |
 | **`-wi`** | 看门狗探测间隔（秒），`0` 关 | `60` |
-| **`-wf`** | 节点看起来可用但连续几次探测失败就退出，`0` 不退出 | `0` |
+| **`-wf`** | 连续几次探测经监听失败、直接走节点池却成功就退出，`0` 不退出 | `0` |
 | **`-version`** | 打印版本退出 | |
 | `-v` | 兼容旧参数，等价 `-level debug` | |
 | `-config` | conflag 配置文件 | |
@@ -115,7 +117,7 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### 看门狗
 
-每隔 `-wi` 秒经自己的第一个监听抓一次健康检查 URL（`-c`），走的是客户端的路径，结果见 `/stats`。设了 `-wf N` 时，节点仍能通过健康检查、探测却连续失败 N 次，说明进程卡住了，就退出交给 systemd 重启。节点全挂是上游的问题，重启也没用，所以不会因此退出。在 systemd 下设了 `WatchdogSec` 时，SubPool 还会定时向 systemd 报平安，而且只在拿得到节点池的锁时才报，死锁了也会被重启。
+每隔 `-wi` 秒经自己的第一个监听抓一次健康检查 URL（`-c`），走的是客户端的路径，结果见 `/stats`。探测失败时会再直接经节点池抓一次。设了 `-wf N` 时，连续 N 次经监听失败、经节点池却成功，说明是监听卡住了，就退出交给 systemd 重启。节点池也失败（上游或目标站故障、没有可用节点）时重启也没用，所以不会因此退出。在 systemd 下设了 `WatchdogSec` 时，SubPool 还会定时向 systemd 报平安，而且只在拿得到节点池的锁时才报，死锁了也会被重启。
 
 ## 目录
 
@@ -124,6 +126,7 @@ subpool/
 ├── main.go config.go usage.go stats.go
 ├── pool/              # 热更新节点池 + 调度
 ├── proxy/hy2/         # Hysteria2 dialer
+├── proxy/reality/     # VLESS REALITY dialer（xtls-rprx-vision）
 ├── subscribe/         # 订阅解析
 ├── pkg/xlog/          # 分级日志 + 文件滚动
 ├── subpool.conf.example
@@ -161,6 +164,7 @@ go build -o subpool .
 
 - [glider](https://github.com/nadoo/glider) v0.16.4（GPL-3.0）
 - [hysteria](https://github.com/apernet/hysteria) core/extras v2
+- [uTLS](https://github.com/refraction-networking/utls) v1.8（BSD-3-Clause）
 
 请同时遵守各上游项目的许可证条款。
 

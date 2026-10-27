@@ -47,11 +47,20 @@ func TestFailedSourceKeepsPreviousNodes(t *testing.T) {
 	}
 }
 
-func TestRealityVlessSkippedUntilSupported(t *testing.T) {
-	if _, err := FormatConvert("vless://22222222-2222-2222-2222-222222222222@1.2.3.4:443?security=reality&pbk=x&flow=xtls-rprx-vision"); err == nil {
-		t.Fatal("reality vless must be skipped")
+func TestRealityVless(t *testing.T) {
+	want := "reality://22222222-2222-2222-2222-222222222222@1.2.3.4:443?flow=xtls-rprx-vision&fp=chrome&pbk=PK&sid=0123&sni=www.example.com"
+	out, err := FormatConvert("vless://22222222-2222-2222-2222-222222222222@1.2.3.4:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=PK&sid=0123&type=tcp&flow=xtls-rprx-vision#n")
+	if err != nil || out != want {
+		t.Fatalf("share link: %s (%v)", out, err)
 	}
-	if _, err := ClashProxyToForward(ClashProxy{Type: "vless", Server: "1.2.3.4", Port: 443, UUID: "u", TLS: true, RealityOpts: map[string]interface{}{"public-key": "x"}}); err == nil {
-		t.Fatal("reality vless must be skipped")
+	fwds, err := ParseClashYAML([]byte(`proxies:
+  - {name: r, type: vless, server: 1.2.3.4, port: 443, uuid: 22222222-2222-2222-2222-222222222222, network: tcp, tls: true, flow: xtls-rprx-vision, servername: www.example.com, client-fingerprint: chrome, reality-opts: {public-key: PK, short-id: 0123}}
+  - {name: g, type: vless, server: 1.2.3.4, port: 443, uuid: 22222222-2222-2222-2222-222222222222, network: grpc, tls: true, reality-opts: {public-key: PK}}
+`))
+	if err != nil || len(fwds) != 1 || fwds[0] != want {
+		t.Fatalf("clash: %v (%v)", fwds, err)
+	}
+	if out, _ := FormatConvert("vless://u@h.com:443?security=tls&type=ws&path=%2Fws&host=cdn.com&sni=cdn.com"); out != "wss://h.com:443/ws?host=cdn.com&skipVerify=true,vless://u@" {
+		t.Fatalf("ws share link: %s", out)
 	}
 }

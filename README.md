@@ -4,13 +4,14 @@
 
 **Turn a proxy subscription into a local IP proxy pool**
 
-Convert airport / proxy subscriptions (v2rayN base64 lists, Clash YAML) into a local HTTP / SOCKS5 proxy pool with load balancing, health checks, timed hot reload, and Hysteria2 support.
+Convert airport / proxy subscriptions (v2rayN base64 lists, Clash YAML) into a local HTTP / SOCKS5 proxy pool with load balancing, health checks, timed hot reload, Hysteria2 and VLESS REALITY.
 
 > Use this tool only in lawful, compliant scenarios. Follow local laws and the terms of your providers. Do **not** post real subscription URLs in issues or PRs.
 
 ## Features
 
-- Parse common subscription formats: VMess / VLESS / SS / SSR / Trojan / Hysteria2 / Clash YAML
+- Parse common subscription formats: VMess / VLESS (incl. REALITY with xtls-rprx-vision) / SS / SSR / Trojan / Hysteria2 / Clash YAML
+- Fetches subscriptions as a Clash Meta client, so panels hand out their vless, hysteria2 and REALITY nodes
 - Local listeners: `http://` / `socks5://` / `mixed://`
 - Scheduling strategies: `rr` / `random` / `wrr` / `ha` / `lha` / `dh`
 - Subscription refresh, node health checks, fail-over on dial errors
@@ -18,7 +19,7 @@ Convert airport / proxy subscriptions (v2rayN base64 lists, Clash YAML) into a l
 
 ## Requirements
 
-- Go 1.22+
+- Go 1.24+
 
 ## Install
 
@@ -71,6 +72,7 @@ curl -s http://127.0.0.1:9090/healthz
 | `-s` | `rr` `random` `wrr` `ha` `lha` `dh` | `rr` |
 | `-dr` | Dial fail-over retries | `3` |
 | `-ri` | Subscription refresh interval (seconds), `0` = off | `3600` |
+| `-ua` | User-Agent for subscription requests; panels choose the format and nodes by it | `ClashMetaForAndroid/2.11.5.Meta` |
 | `-c` `-ci` `-ct` | Health-check URL / interval / timeout | msft / 600 / 10 |
 | **`-level`** | `debug` `info` `warn` `error` | `info` |
 | **`-log`** | Log file or directory (**daily rotation**) | empty = stderr only |
@@ -78,7 +80,7 @@ curl -s http://127.0.0.1:9090/healthz
 | **`-access-log`** | Per-dial access log | `false` |
 | **`-stats`** | Stats HTTP, e.g. `127.0.0.1:9090` | empty = off |
 | **`-wi`** | Watchdog probe interval (seconds), `0` = off | `60` |
-| **`-wf`** | Exit after this many failed probes in a row while nodes look alive, `0` = never | `0` |
+| **`-wf`** | Exit after this many probes in a row fail through the listener but work through the pool, `0` = never | `0` |
 | **`-version`** | Print version and exit | |
 | `-v` | Legacy flag, same as `-level debug` | |
 | `-config` | conflag config file | |
@@ -115,7 +117,7 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### Watchdog
 
-Every `-wi` seconds SubPool fetches the health-check URL (`-c`) through its own first listener, the path clients take. Probe results appear in `/stats`. With `-wf N`, N failed probes in a row while nodes still pass their health checks mean the process is stuck, so it exits and lets systemd restart it. An empty pool is an upstream outage that a restart can't fix, so it never triggers an exit. Under systemd with `WatchdogSec`, SubPool also pings systemd, and only while its pool lock is free, so a deadlock gets the service restarted too.
+Every `-wi` seconds SubPool fetches the health-check URL (`-c`) through its own first listener, the path clients take. Probe results appear in `/stats`. A failed probe is fetched again through the pool directly. With `-wf N`, N probes in a row that fail through the listener but work through the pool mean the listener is stuck, so SubPool exits and lets systemd restart it. When the pool fails too (an outage upstream or at the target, or no available node), a restart can't help, so it never triggers an exit. Under systemd with `WatchdogSec`, SubPool also pings systemd, and only while its pool lock is free, so a deadlock gets the service restarted too.
 
 ## Layout
 
@@ -124,6 +126,7 @@ subpool/
 ├── main.go config.go usage.go stats.go
 ├── pool/              # hot-reload pool + scheduling
 ├── proxy/hy2/         # Hysteria2 dialer
+├── proxy/reality/     # VLESS REALITY dialer (xtls-rprx-vision)
 ├── subscribe/         # subscription parsers
 ├── pkg/xlog/          # leveled log + daily rotation
 ├── subpool.conf.example
@@ -161,6 +164,7 @@ Main dependencies:
 
 - [glider](https://github.com/nadoo/glider) v0.16.4 (GPL-3.0)
 - [hysteria](https://github.com/apernet/hysteria) core/extras v2
+- [uTLS](https://github.com/refraction-networking/utls) v1.8 (BSD-3-Clause)
 
 Please also comply with the licenses of upstream projects.
 

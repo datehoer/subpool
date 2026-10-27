@@ -23,6 +23,7 @@ import (
 	_ "github.com/nadoo/glider/proxy/ws"
 
 	_ "github.com/datehoer/subpool/proxy/hy2"
+	_ "github.com/datehoer/subpool/proxy/reality"
 
 	"github.com/datehoer/subpool/pkg/xlog"
 	"github.com/datehoer/subpool/pool"

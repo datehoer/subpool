@@ -34,10 +34,7 @@ func FormatConvert(line string) (string, error) {
 		// already glider-compatible URL from clash converter; pass through
 		return line, nil
 	case "vless":
-		if q := vlessQuery(line); q.Get("security") == "reality" || q.Get("flow") != "" {
-			return "", fmt.Errorf("unsupported vless with reality or flow")
-		}
-		return line, nil
+		return convertVless(line)
 	case "socks", "socks5", "http", "https":
 		// pass through — glider may understand some of these as-is
 		return line, nil
@@ -46,10 +43,25 @@ func FormatConvert(line string) (string, error) {
 	}
 }
 
-func vlessQuery(line string) url.Values {
+// convertVless reads a vless:// share link as the Clash node it describes.
+func convertVless(line string) (string, error) {
 	u, err := url.Parse(line)
 	if err != nil {
-		return url.Values{}
+		return "", err
 	}
-	return u.Query()
+	q := u.Query()
+	p := ClashProxy{
+		Name: u.Fragment, Type: "vless", Server: u.Hostname(), Port: u.Port(), UUID: u.User.Username(),
+		Network: q.Get("type"), ServerName: q.Get("sni"), Flow: q.Get("flow"), ClientFP: q.Get("fp"),
+	}
+	switch q.Get("security") {
+	case "reality":
+		p.TLS, p.RealityOpts = true, &RealityOpts{PublicKey: q.Get("pbk"), ShortID: q.Get("sid")}
+	case "tls":
+		p.TLS = true
+	}
+	if p.Network == "ws" {
+		p.WSOpts = map[string]interface{}{"path": q.Get("path"), "headers": map[string]interface{}{"Host": q.Get("host")}}
+	}
+	return clashVless(p)
 }

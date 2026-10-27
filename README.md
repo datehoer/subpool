@@ -117,7 +117,7 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### Watchdog
 
-Every `-wi` seconds SubPool fetches the health-check URL (`-c`) through its own first listener, the path clients take. Probe results appear in `/stats`. A failed probe is fetched again through the pool directly. With `-wf N`, N probes in a row that fail through the listener but work through the pool mean the listener is stuck, so SubPool exits and lets systemd restart it. When the pool fails too (an outage upstream or at the target, or no available node), a restart can't help, so it never triggers an exit. Under systemd with `WatchdogSec`, SubPool also pings systemd, and only while its pool lock is free, so a deadlock gets the service restarted too.
+Every `-wi` seconds SubPool runs the node health check (`-c`, with its `#expect` and the `-ct` timeout) through its own first listener, the path clients take. Probe results appear in `/stats`. A failed probe is run again through the pool directly. With `-wf N`, N probes in a row that fail through the listener but work through the pool mean the listener is stuck, so SubPool exits and lets systemd restart it. When the pool fails too (an outage upstream or at the target, or no available node), a restart can't help, so it never triggers an exit. `-c disable` turns the watchdog off too. Under systemd with `WatchdogSec`, SubPool also pings systemd, which restarts it when the pings stop.
 
 ## Layout
 

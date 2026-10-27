@@ -45,12 +45,9 @@ func TestSubscriptionStatsDoNotExposePrivateData(t *testing.T) {
 	}
 }
 
-func TestWatchdogStatsHideSecretsWithoutChangingProbe(t *testing.T) {
+func TestWatchdogStatsHideSecrets(t *testing.T) {
 	raw := "https://canary-user:canary-pass@example.com/private-path?token=canary-token"
 	conf := &Config{Strategy: rule.Strategy{Check: raw + "#expect=200"}}
-	if got := probeTarget(conf); got != raw {
-		t.Fatal("diagnostic redaction changed the actual probe URL")
-	}
 	w := &watchdog{}
 	snapshot := w.snapshot(conf)
 	if snapshot.Target != "https://example.com" {

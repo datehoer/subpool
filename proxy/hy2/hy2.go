@@ -10,6 +10,7 @@
 package hy2
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -45,9 +46,20 @@ type Hy2 struct {
 	obfsPass   string
 	up, down   uint64 // bytes/sec, 0 = default BBR
 
-	mu     sync.Mutex
-	client client.Client
+	connectMu sync.Mutex // one connect at a time; Close doesn't wait for it
+	mu        sync.Mutex // guards sess, closed and the sessions' stream counts
+	sess      *session   // where new streams open
+	closed    bool
 }
+
+// session is one QUIC connection. Once it's replaced or the dialer is closed, it stays open until
+// its last stream closes, so retiring a node doesn't cut the connections still running through it.
+type session struct {
+	client.Client
+	streams int
+}
+
+var errClosed = errors.New("[hy2] dialer closed")
 
 // NewDialer creates a hy2 dialer from URL.
 func NewDialer(s string, d proxy.Dialer) (proxy.Dialer, error) {
@@ -115,23 +127,23 @@ func (h *Hy2) Dial(network, addr string) (net.Conn, error) {
 	if network != "" && !strings.HasPrefix(network, "tcp") {
 		return nil, fmt.Errorf("[hy2] network %s not supported", network)
 	}
-	c, err := h.getClient()
+	s, err := h.acquire()
 	if err != nil {
 		return nil, err
 	}
-	conn, err := c.TCP(addr)
+	conn, err := s.TCP(addr)
 	if err != nil {
-		h.invalidate()
-		c, err2 := h.getClient()
-		if err2 != nil {
+		h.release(s, true) // the connection is broken; try once more on a new one
+		var err2 error
+		if s, err2 = h.acquire(); err2 != nil {
 			return nil, fmt.Errorf("[hy2] dial %s via %s: %w", addr, h.addr, err)
 		}
-		conn, err = c.TCP(addr)
-		if err != nil {
+		if conn, err = s.TCP(addr); err != nil {
+			h.release(s, false)
 			return nil, fmt.Errorf("[hy2] dial %s via %s: %w", addr, h.addr, err)
 		}
 	}
-	return conn, nil
+	return &stream{Conn: conn, h: h, s: s}, nil
 }
 
 // DialUDP is not supported yet (session model differs from net.PacketConn).
@@ -139,39 +151,75 @@ func (h *Hy2) DialUDP(network, addr string) (net.PacketConn, error) {
 	return nil, proxy.ErrNotSupported
 }
 
-func (h *Hy2) invalidate() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.client != nil {
-		_ = h.client.Close()
-		h.client = nil
-	}
-}
-
-// Close releases the persistent QUIC client and its UDP socket.
+// Close stops new dials. The QUIC connection closes once its last stream does.
 func (h *Hy2) Close() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.client == nil {
-		return nil
+	h.closed = true
+	s := h.sess
+	h.sess = nil
+	if s != nil && s.streams == 0 {
+		return s.Close()
 	}
-	err := h.client.Close()
-	h.client = nil
-	return err
+	return nil
 }
 
-func (h *Hy2) getClient() (client.Client, error) {
+// acquire returns the current session with one more stream counted on it, connecting if there is none.
+func (h *Hy2) acquire() (*session, error) {
+	h.connectMu.Lock()
+	defer h.connectMu.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.client != nil {
-		return h.client, nil
+	s, closed := h.sess, h.closed
+	if s != nil && !closed {
+		s.streams++
 	}
+	h.mu.Unlock()
+	if closed {
+		return nil, errClosed
+	}
+	if s != nil {
+		return s, nil
+	}
+
 	c, err := h.connectLocked()
 	if err != nil {
 		return nil, err
 	}
-	h.client = c
-	return c, nil
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		_ = c.Close()
+		return nil, errClosed
+	}
+	h.sess = &session{Client: c, streams: 1}
+	return h.sess, nil
+}
+
+// release ends a stream on s. broken retires s: the stream failed, so its connection is gone. A
+// retired session closes with its last stream.
+func (h *Hy2) release(s *session, broken bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if broken && h.sess == s {
+		h.sess = nil
+	}
+	if s.streams--; s.streams == 0 && h.sess != s {
+		_ = s.Close()
+	}
+}
+
+// stream releases its session when closed.
+type stream struct {
+	net.Conn
+	h    *Hy2
+	s    *session
+	once sync.Once
+}
+
+func (c *stream) Close() error {
+	err := c.Conn.Close()
+	c.once.Do(func() { c.h.release(c.s, false) })
+	return err
 }
 
 func (h *Hy2) connectLocked() (client.Client, error) {

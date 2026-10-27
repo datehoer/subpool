@@ -3,10 +3,13 @@ package redact
 
 import (
 	"io"
+	"net"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -33,7 +36,18 @@ func URL(raw string) string {
 	if err != nil || u.Hostname() == "" || strings.Contains(u.Host, ",") {
 		return hidden
 	}
-	return u.Scheme + "://" + u.Host
+	// as a browser writes an origin, so a page can match it: lower case, punycode, no default port
+	host := strings.ToLower(u.Hostname())
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii
+	}
+	if port := u.Port(); port != "" && port != map[string]string{"http": "80", "https": "443"}[u.Scheme] {
+		return u.Scheme + "://" + net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return u.Scheme + "://" + host
 }
 
 // Text sanitizes URLs and the authentication diagnostics emitted by glider.

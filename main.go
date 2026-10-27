@@ -72,7 +72,7 @@ func main() {
 	if conf.WatchInterval > 0 {
 		startWatchdog(conf, hot)
 	}
-	notifySystemd(hot)
+	notifySystemd()
 
 	if conf.RefreshInterval > 0 {
 		go func() {

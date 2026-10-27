@@ -14,6 +14,7 @@ func TestDiagnosticPrivacy(t *testing.T) {
 		{"listener", "[listen] mixed://canary-user:canary-pass@0.0.0.0:6666", "[listen] mixed://0.0.0.0:6666"},
 		{"subscription", `Get "https://canary-user:canary-pass@example.com/private-path?token=canary-token#private-fragment": timeout`, `Get "https://example.com": timeout`},
 		{"IPv6", "socks5://canary-user:canary-pass@[::1]:6666", "socks5://[::1]:6666"},
+		{"origin as a browser writes it", "HTTPS://Sub.Example.COM:443/x HTTP://[::1]:80/ https://例子.测试:/s http://a.com:8080/", "https://sub.example.com http://[::1] https://xn--fsqu00a.xn--0zwm56d http://a.com:8080"},
 		{"encoded VMess", "node vmess://encoded-private-node", "node vmess://[redacted]"},
 		{"encoded Shadowsocks", "node ss://encoded-private-node", "node ss://[redacted]"},
 		{"Shadowsocks URI", "ss://method:canary-pass@example.com:443", "ss://[redacted]"},

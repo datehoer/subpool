@@ -84,7 +84,7 @@ dh: 目的地址哈希(同目标粘滞)`)
 	flag.BoolVar(&conf.LogNoStd, "log-nostd", false, "写文件时不再同时输出到 stderr")
 	flag.BoolVar(&conf.AccessLog, "access-log", false, "记录每次拨号访问日志(目标/节点/耗时)")
 	flag.StringVar(&conf.StatsAddr, "stats", "", "统计 HTTP 监听地址，如 127.0.0.1:9090；空则关闭")
-	flag.IntVar(&conf.WatchInterval, "wi", 60, "看门狗: 每隔几秒经本地监听抓一次健康检测 URL，结果见 /stats；0 表示关闭")
+	flag.IntVar(&conf.WatchInterval, "wi", 60, "看门狗: 每隔几秒经本地监听跑一次健康检测（-c），结果见 /stats；0 表示关闭")
 	flag.IntVar(&conf.WatchFails, "wf", 0, "看门狗: 有可用节点但连续几次抓取失败就退出，交给 systemd 重启；0 表示不退出")
 
 	flag.Usage = func() {

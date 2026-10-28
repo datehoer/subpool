@@ -24,12 +24,13 @@ type refreshState struct {
 // sourceState is one subscription at that load, in config order (u= lines, then f= lines). A URL
 // shows only its origin: the rest carries the access token.
 type sourceState struct {
-	Kind      string `json:"kind"` // url or file
-	Name      string `json:"name"`
-	Nodes     int    `json:"nodes"`
-	Available int    `json:"available"` // of those nodes, how many pass health checks now
-	Ms        int64  `json:"ms"`
-	Error     string `json:"error,omitempty"`
+	Kind      string           `json:"kind"` // url or file
+	Name      string           `json:"name"`
+	Nodes     int              `json:"nodes"`
+	Available int              `json:"available"` // of those nodes, how many pass health checks now
+	Ms        int64            `json:"ms"`
+	Quota     *subscribe.Quota `json:"quota,omitempty"` // as the panel last reported it
+	Error     string           `json:"error,omitempty"`
 	forwards  []string
 }
 
@@ -41,7 +42,7 @@ var (
 func noteRefresh(nodes int, each []subscribe.Loaded, conf *Config, err error) {
 	sources := make([]sourceState, len(each))
 	for i, l := range each {
-		s := sourceState{Kind: "url", Nodes: len(l.Forwards), Ms: l.Took.Milliseconds(), forwards: l.Forwards}
+		s := sourceState{Kind: "url", Nodes: len(l.Forwards), Ms: l.Took.Milliseconds(), Quota: l.Quota, forwards: l.Forwards}
 		if i < len(conf.SubURLs) {
 			s.Name = redact.URL(conf.SubURLs[i])
 		} else {

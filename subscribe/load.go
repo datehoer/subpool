@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +27,40 @@ type Source struct {
 // Loaded is what one source gave at a load.
 type Loaded struct {
 	Forwards []string
+	Quota    *Quota // nil unless the panel sent one
 	Err      error
 	Took     time.Duration
+}
+
+// Quota is a subscription's traffic in bytes and its expiry in Unix seconds (0: never), from the
+// subscription-userinfo header panels send.
+type Quota struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire,omitempty"`
+}
+
+func parseQuota(h string) *Quota {
+	if h == "" {
+		return nil
+	}
+	q := &Quota{}
+	for _, kv := range strings.Split(h, ";") {
+		k, v, _ := strings.Cut(kv, "=")
+		n, _ := strconv.ParseFloat(strings.TrimSpace(v), 64) // some panels write 1.5E10
+		switch strings.TrimSpace(strings.ToLower(k)) {
+		case "upload":
+			q.Upload = int64(n)
+		case "download":
+			q.Download = int64(n)
+		case "total":
+			q.Total = int64(n)
+		case "expire":
+			q.Expire = int64(n)
+		}
+	}
+	return q
 }
 
 // LoadAll loads all sources, auto-detects v2rayN base64 list vs Clash YAML,
@@ -55,8 +88,8 @@ func LoadSources(sources []Source, prev []Loaded) ([]string, []Loaded, error) {
 		go func() {
 			defer wg.Done()
 			start := time.Now()
-			nodes, err := LoadSource(s)
-			each[i] = Loaded{Forwards: nodes, Err: err, Took: time.Since(start)}
+			nodes, quota, err := LoadSource(s)
+			each[i] = Loaded{Forwards: nodes, Quota: quota, Err: err, Took: time.Since(start)}
 		}()
 	}
 	wg.Wait()
@@ -67,7 +100,7 @@ func LoadSources(sources []Source, prev []Loaded) ([]string, []Loaded, error) {
 		if each[i].Err != nil {
 			lastErr = each[i].Err
 			if i < len(prev) {
-				each[i].Forwards = prev[i].Forwards
+				each[i].Forwards, each[i].Quota = prev[i].Forwards, prev[i].Quota
 			}
 		}
 		all = append(all, each[i].Forwards...)
@@ -82,26 +115,28 @@ func LoadSources(sources []Source, prev []Loaded) ([]string, []Loaded, error) {
 	return all, each, nil
 }
 
-// LoadSource loads one URL or file and converts to glider forwards.
-func LoadSource(s Source) ([]string, error) {
+// LoadSource loads one URL or file and converts to glider forwards, with the URL's quota.
+func LoadSource(s Source) ([]string, *Quota, error) {
 	var raw string
+	var quota *Quota
 	var err error
 	switch s.Kind {
 	case "url":
-		raw, err = fetchURL(s.Path)
+		raw, quota, err = fetchURL(s.Path)
 	case "file":
 		b, e := os.ReadFile(s.Path)
 		raw, err = string(b), e
 		if err != nil {
-			return nil, fmt.Errorf("无法读取文件: %v", err)
+			return nil, nil, fmt.Errorf("无法读取文件: %v", err)
 		}
 	default:
-		return nil, fmt.Errorf("unknown source kind %q", s.Kind)
+		return nil, nil, fmt.Errorf("unknown source kind %q", s.Kind)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return ParseAndConvert(raw)
+	fwds, err := ParseAndConvert(raw)
+	return fwds, quota, err
 }
 
 // ParseAndConvert auto-detects subscription format and returns glider URLs.
@@ -151,26 +186,26 @@ func ParseAndConvert(content string) ([]string, error) {
 	return out, nil
 }
 
-func fetchURL(url string) (string, error) {
+func fetchURL(url string) (string, *Quota, error) {
 	client := &http.Client{Timeout: 45 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return "", fmt.Errorf("链接请求失败！%w", err)
+		return "", nil, fmt.Errorf("链接请求失败！%w", err)
 	}
 	req.Header.Set("User-Agent", UserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("链接请求失败！%w", err)
+		return "", nil, fmt.Errorf("链接请求失败！%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("链接请求失败！HTTP %d", resp.StatusCode)
+		return "", nil, fmt.Errorf("链接请求失败！HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20)) // 32MB
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return string(body), nil
+	return string(body), parseQuota(resp.Header.Get("Subscription-Userinfo")), nil
 }
 
 func uniqueStrings(in []string) []string {

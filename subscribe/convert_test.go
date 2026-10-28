@@ -47,6 +47,13 @@ func TestFailedSourceKeepsPreviousNodes(t *testing.T) {
 	}
 }
 
+func TestParseQuota(t *testing.T) {
+	q := parseQuota("upload=62881145; download=383510223; total=1.073741824E11; expire=")
+	if *q != (Quota{Upload: 62881145, Download: 383510223, Total: 107374182400}) || parseQuota("") != nil {
+		t.Fatalf("%+v", q)
+	}
+}
+
 func TestRealityVless(t *testing.T) {
 	want := "reality://22222222-2222-2222-2222-222222222222@1.2.3.4:443?flow=xtls-rprx-vision&fp=chrome&pbk=PK&sid=0123&sni=www.example.com"
 	out, err := FormatConvert("vless://22222222-2222-2222-2222-222222222222@1.2.3.4:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=PK&sid=0123&type=tcp&flow=xtls-rprx-vision#n")

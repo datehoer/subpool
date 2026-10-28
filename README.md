@@ -112,7 +112,7 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### Stats HTTP
 
-- `GET /stats` or `/` — JSON: `pool` (node count, dial success/fail, uptime, …), `subscribe` (time, node count and error of the latest load), `watchdog` (the last day of probes) and `nodes` (address, protocol, health, latency; node URLs are left out because they hold credentials)
+- `GET /stats` or `/` — JSON: `pool` (node count, dial success/fail, uptime, …), `subscribe` (time, node count and error of the latest load, and per subscription its traffic and expiry when the panel sends a `subscription-userinfo` header), `watchdog` (the last day of probes) and `nodes` (address, protocol, health, latency; node URLs are left out because they hold credentials)
 - `GET /healthz` — `ok` when at least one live node exists
 
 ### Watchdog

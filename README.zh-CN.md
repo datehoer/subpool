@@ -112,7 +112,7 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### 统计 HTTP
 
-- `GET /stats` 或 `/` — JSON：`pool`（节点数、拨号成功/失败、uptime…）、`subscribe`（最近一次加载订阅的时间、节点数和错误）、`watchdog`（最近一天的探测结果）、`nodes`（地址、协议、健康状态、延迟；节点 URL 含密码，不输出）
+- `GET /stats` 或 `/` — JSON：`pool`（节点数、拨号成功/失败、uptime…）、`subscribe`（最近一次加载订阅的时间、节点数和错误；面板发了 `subscription-userinfo` 头时还有每个订阅的流量和到期时间）、`watchdog`（最近一天的探测结果）、`nodes`（地址、协议、健康状态、延迟；节点 URL 含密码，不输出）
 - `GET /healthz` — 有存活节点则 `ok`
 
 ### 看门狗

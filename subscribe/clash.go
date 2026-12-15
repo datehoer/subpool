@@ -403,11 +403,40 @@ func clashTrojan(p ClashProxy) (string, error) {
 }
 
 func clashHTTP(p ClashProxy) (string, error) {
-	hostport := joinHostPort(p.Server, p.Port)
-	if p.Username != "" {
-		return fmt.Sprintf("http://%s:%s@%s", p.Username, urlUserInfoEscape(p.Password), hostport), nil
+	// A malformed TLS flag must never silently select a plaintext proxy.
+	secure := strings.EqualFold(strings.TrimSpace(p.Type), "https")
+	if p.TLS != nil && !secure {
+		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(p.TLS))) {
+		case "true", "1", "yes", "on", "t":
+			secure = true
+		case "false", "0", "no", "off", "f":
+		default:
+			return "", fmt.Errorf("invalid HTTP proxy TLS flag")
+		}
 	}
-	return "http://" + hostport, nil
+	host := strings.TrimSpace(p.Server)
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if host == "" || strings.ContainsAny(host, ",/?#@ \t\r\n") || (strings.Contains(host, ":") && net.ParseIP(host) == nil) {
+		return "", fmt.Errorf("invalid HTTP proxy host")
+	}
+	port, err := strconv.ParseUint(anyToString(p.Port), 10, 16)
+	if err != nil || port == 0 {
+		return "", fmt.Errorf("invalid HTTP proxy port")
+	}
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.FormatUint(port, 10))}
+	if secure {
+		u.Scheme = "https"
+		if sni := strings.TrimSpace(firstNonEmpty(p.SNI, p.ServerName)); sni != "" {
+			u.RawQuery = url.Values{"sni": {sni}}.Encode()
+		}
+	}
+	if p.Username != "" {
+		u.User = url.UserPassword(p.Username, p.Password)
+	}
+	// Glider splits a forwarder on unescaped commas before URL parsing.
+	return strings.ReplaceAll(u.String(), ",", "%2C"), nil
 }
 
 func clashSocks(p ClashProxy) (string, error) {

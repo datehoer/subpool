@@ -22,6 +22,7 @@ import (
 	_ "github.com/nadoo/glider/proxy/vmess"
 	_ "github.com/nadoo/glider/proxy/ws"
 
+	_ "github.com/datehoer/subpool/proxy/https"
 	_ "github.com/datehoer/subpool/proxy/hy2"
 	_ "github.com/datehoer/subpool/proxy/reality"
 

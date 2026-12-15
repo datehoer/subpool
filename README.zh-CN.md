@@ -12,6 +12,7 @@
 
 - 解析常见订阅：VMess / VLESS（含 REALITY + xtls-rprx-vision）/ SS / SSR / Trojan / Hysteria2 / Clash YAML
 - 以 Clash Meta 客户端的身份拉订阅，面板会给出 vless、hysteria2 和 REALITY 节点
+- 上游 HTTPS 代理支持 Clash 的 `type: https` 和 `type: http` 加 `tls: true`。SubPool 用 `sni`、`servername` 或服务器地址校验证书，通过后才发送 CONNECT 和认证信息。此类代理忽略 `skip-cert-verify: true`，校验失败时不会回退到明文 HTTP。
 - 本地监听：`http://` / `socks5://` / `mixed://`
 - 调度策略：`rr` / `random` / `wrr` / `ha` / `lha` / `dh`
 - 订阅定时刷新、节点健康检查、拨号失败换节点

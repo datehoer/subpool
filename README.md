@@ -12,6 +12,7 @@ Convert airport / proxy subscriptions (v2rayN base64 lists, Clash YAML) into a l
 
 - Parse common subscription formats: VMess / VLESS (incl. REALITY with xtls-rprx-vision) / SS / SSR / Trojan / Hysteria2 / Clash YAML
 - Fetches subscriptions as a Clash Meta client, so panels hand out their vless, hysteria2 and REALITY nodes
+- Upstream HTTPS proxies support Clash `type: https` and `type: http` with `tls: true`. SubPool verifies the certificate against `sni`, `servername`, or the server address before sending CONNECT or credentials. HTTPS proxies ignore `skip-cert-verify: true` and never fall back to plaintext HTTP.
 - Local listeners: `http://` / `socks5://` / `mixed://`
 - Scheduling strategies: `rr` / `random` / `wrr` / `ha` / `lha` / `dh`
 - Subscription refresh, node health checks, fail-over on dial errors

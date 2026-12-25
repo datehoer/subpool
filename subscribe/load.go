@@ -201,9 +201,13 @@ func fetchURL(url string) (string, *Quota, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", nil, fmt.Errorf("链接请求失败！HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20)) // 32MB
+	const maxBody = 32 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return "", nil, err
+	}
+	if len(body) > maxBody {
+		return "", nil, fmt.Errorf("subscription exceeds %d bytes", maxBody)
 	}
 	return string(body), parseQuota(resp.Header.Get("Subscription-Userinfo")), nil
 }

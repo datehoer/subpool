@@ -57,6 +57,14 @@ subpool -config ./subpool.conf
   -wi 60             每 60 秒经本地监听跑一次健康检测（-c）
   -wf 5              有可用节点却连续 5 次失败就退出（配合 systemd 重启）
 
+钉节点:
+  默认按 -s 调度（未带 pin 时）。随机拿到节点后可钉死：
+  curl -sx http://127.0.0.1:6666 http://whoami.subpool/          # JSON: key / addr
+  curl -s http://127.0.0.1:9090/pick
+  curl -sx http://127.0.0.1:6666 -H 'X-Subpool-Pin: KEY' https://api.ipify.org
+  curl -sx http://user+KEY:pass@127.0.0.1:6666 https://api.ipify.org
+  CONNECT / HTTP 响应头带 X-Subpool-Node、X-Subpool-Addr；不带 pin 的请求仍走默认调度
+
 测试:
   curl -sx http://127.0.0.1:6666 https://api.ipify.org
   curl -s http://127.0.0.1:9090/stats

@@ -120,6 +120,52 @@ proxies:
 	}
 }
 
+func TestClashSSUnsupportedCipher(t *testing.T) {
+	_, err := ParseClashYAML([]byte(`
+proxies:
+  - {name: ss-bad, type: ss, server: 1.2.3.4, port: 443, cipher: 2022-blake3-unknown, password: secret}
+`))
+	if err == nil || !strings.Contains(err.Error(), "ss(unsupported)") {
+		t.Fatalf("want unsupported cipher error, got %v", err)
+	}
+	if _, err := FormatConvert("ss://2022-blake3-unknown:secret@1.2.3.4:443"); err == nil {
+		t.Fatal("want unsupported cipher error for ss share link")
+	}
+}
+
+func TestClashSS2022(t *testing.T) {
+	psk1 := "AAAAAAAAAAAAAAAAAAAAAA=="
+	psk2 := "BBBBBBBBBBBBBBBBBBBBBB=="
+	fwds, err := ParseClashYAML([]byte(`
+proxies:
+  - {name: ss2022-single, type: ss, server: 1.2.3.4, port: 443, cipher: 2022-blake3-aes-128-gcm, password: "` + psk1 + `"}
+  - {name: ss2022-eih, type: ss, server: 5.6.7.8, port: 8443, cipher: 2022-blake3-aes-128-gcm, password: "` + psk1 + `:` + psk2 + `"}
+  - {name: ss2022-obfs, type: ss, server: 9.9.9.9, port: 443, cipher: 2022-blake3-aes-128-gcm, password: "` + psk1 + `", plugin: obfs, plugin-opts: {mode: tls, host: cdn.example.com}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fwds) != 3 {
+		t.Fatalf("want 3 ss2022 forwards, got %d: %#v", len(fwds), fwds)
+	}
+	if !strings.HasPrefix(fwds[0], "ss2022://2022-blake3-aes-128-gcm:") || !strings.HasSuffix(fwds[0], "@1.2.3.4:443") {
+		t.Fatalf("unexpected single ss2022 forward: %q", fwds[0])
+	}
+	if !strings.Contains(fwds[1], "%3A") || !strings.HasSuffix(fwds[1], "@5.6.7.8:8443") {
+		t.Fatalf("unexpected EIH ss2022 forward: %q", fwds[1])
+	}
+	if !strings.HasPrefix(fwds[2], "simple-obfs://9.9.9.9:443?") || !strings.Contains(fwds[2], ",ss2022://2022-blake3-aes-128-gcm:") {
+		t.Fatalf("unexpected obfs ss2022 forward: %q", fwds[2])
+	}
+	linkFwd, err := FormatConvert("ss://2022-blake3-aes-128-gcm:" + psk1 + "@1.2.3.4:443")
+	if err != nil {
+		t.Fatalf("FormatConvert ss2022: %v", err)
+	}
+	if linkFwd != fwds[0] {
+		t.Fatalf("share link %q != clash %q", linkFwd, fwds[0])
+	}
+}
+
 func TestParseRealClashFiles(t *testing.T) {
 	for _, p := range []string{
 		"/home/proxy/dy.5468936.xyz.yaml",

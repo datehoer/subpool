@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nadoo/glider/proxy"
+	sscipher "github.com/nadoo/glider/proxy/ss/cipher"
 	"github.com/nadoo/glider/rule"
 
 	"github.com/datehoer/subpool/pkg/xlog"
@@ -28,13 +29,10 @@ type HotPool struct {
 
 	swapMu  sync.Mutex                             // one Swap or Close at a time
 	loops   map[*rule.Forwarder]context.CancelFunc // each node's health-check loop, under swapMu
-	fwdrs   atomic.Pointer[[]*rule.Forwarder]      // Swap stores a new slice, so readers take no lock
-	gen     atomic.Uint64
+	current atomic.Pointer[roster]
 	index   uint32
 	wrrMu   sync.Mutex
 	wrrCurr map[*rule.Forwarder]int
-	rng     *rand.Rand
-	rngMu   sync.Mutex
 	started time.Time
 
 	// stats
@@ -60,12 +58,14 @@ type StatsSnapshot struct {
 
 // NodeStat is one node in /stats. The node URL is left out: it holds the node's credentials.
 type NodeStat struct {
-	URL       string `json:"-"`
-	Addr      string `json:"addr"`
-	Kind      string `json:"kind"` // protocols of the chain, e.g. "trojan" or "simple-obfs+ss"
-	Enabled   bool   `json:"enabled"`
-	LatencyMs int64  `json:"latency_ms"`
-	Failures  uint32 `json:"failures"`
+	URL        string `json:"-"`
+	Key        string `json:"key"`
+	Addr       string `json:"addr"`
+	Kind       string `json:"kind"` // protocols of the chain, e.g. "trojan" or "simple-obfs+ss"
+	Enabled    bool   `json:"enabled"`
+	LatencyMs  int64  `json:"latency_ms"`
+	Failures   uint32 `json:"failures"`
+	CheckError string `json:"check_error,omitempty"`
 }
 
 // New creates an empty HotPool.
@@ -92,15 +92,16 @@ func New(strategy rule.Strategy) *HotPool {
 	if err != nil {
 		xlog.Warnf("[pool] health check disabled: %v", err)
 	}
-	return &HotPool{
+	p := &HotPool{
 		strategy:    strategy,
 		checker:     checker,
 		dialRetries: 3,
 		loops:       make(map[*rule.Forwarder]context.CancelFunc),
 		wrrCurr:     make(map[*rule.Forwarder]int),
-		rng:         rand.New(rand.NewSource(time.Now().UnixNano())),
 		started:     time.Now(),
 	}
+	p.current.Store(&roster{})
+	return p
 }
 
 // SetDialRetries sets fail-fast retries.
@@ -116,76 +117,112 @@ func (p *HotPool) SetAccessLog(on bool) {
 	p.accessLog = on
 }
 
-// Swap replaces the forwarders. Unchanged ones carry on with their health state and check loop, new
-// ones get a loop of their own, and retired ones have theirs stopped and are closed.
+// Swap replaces the pool, keeping unchanged dialers and their check loops.
 func (p *HotPool) Swap(forwards []string) error {
-	if len(forwards) == 0 {
-		return errors.New("no forwarders")
-	}
+	return p.SwapSources([]SourceBatch{{Forwards: forwards}})
+}
+
+// SourceBatch is one subscription in a refresh. SwapSources replaces Forwards
+// with the accepted subset and falls back only when the whole source is invalid.
+type SourceBatch struct {
+	Forwards, Previous []string
+	Rejected           int
+	Retained           bool
+}
+
+func (p *HotPool) SwapSources(sources []SourceBatch) error {
 	p.swapMu.Lock()
 	defer p.swapMu.Unlock()
-
-	reusable := make(map[string][]*rule.Forwarder)
-	for _, f := range p.list() {
-		reusable[f.URL()] = append(reusable[f.URL()], f)
+	old := p.current.Load()
+	reusable := make(map[string]*rule.Forwarder, len(old.all))
+	for _, f := range old.all {
+		reusable[f.URL()] = f
 	}
-
 	dialTO := time.Duration(p.strategy.DialTimeout) * time.Second
 	relayTO := time.Duration(p.strategy.RelayTimeout) * time.Second
-
-	fwdrs := make([]*rule.Forwarder, 0, len(forwards))
-	var added []*rule.Forwarder
-	for _, chain := range forwards {
-		if existing := reusable[chain]; len(existing) > 0 {
-			fwdrs = append(fwdrs, existing[len(existing)-1])
-			reusable[chain] = existing[:len(existing)-1]
-			continue
+	var fwdrs, added []*rule.Forwarder
+	accepted := make(map[string]bool)
+	add := func(chain string) bool {
+		if ok, seen := accepted[chain]; seen {
+			return ok
 		}
-		f, err := rule.ForwarderFromURL(chain, p.strategy.IntFace, dialTO, relayTO)
-		if err != nil {
-			xlog.Warnf("[pool] skip invalid forwarder %q: %v", chain, err)
-			continue
+		accepted[chain] = false
+		f := reusable[chain]
+		if f == nil {
+			if err := validateForwarderChain(chain); err != nil {
+				xlog.Warnf("[pool] skip unsupported forwarder %q: %v", chain, err)
+				return false
+			}
+			var err error
+			f, err = rule.ForwarderFromURL(chain, p.strategy.IntFace, dialTO, relayTO)
+			if err != nil {
+				xlog.Warnf("[pool] skip invalid forwarder %q: %v", chain, err)
+				return false
+			}
+			boundTCP(f, p.strategy)
+			if p.checker != nil {
+				f.SetMaxFailures(uint32(p.strategy.MaxFailures))
+			}
+			f.AddHandler(p.logStatus)
+			added = append(added, f)
+		} else {
+			delete(reusable, chain)
 		}
-		if p.checker != nil { // without health checks nothing enables a node again, so failed dials never disable one
-			f.SetMaxFailures(uint32(p.strategy.MaxFailures))
-		}
-		f.AddHandler(p.logStatus)
+		accepted[chain] = true
 		fwdrs = append(fwdrs, f)
-		added = append(added, f)
+		return true
+	}
+	for i := range sources {
+		s := &sources[i]
+		batch := make([]string, 0, len(s.Forwards))
+		s.Rejected, s.Retained = 0, false
+		for _, url := range s.Forwards {
+			if add(url) {
+				batch = append(batch, url)
+			} else {
+				s.Rejected++
+			}
+		}
+		if len(batch) == 0 {
+			for _, url := range s.Previous {
+				if add(url) {
+					batch = append(batch, url)
+				}
+			}
+			s.Retained = len(batch) > 0
+		}
+		s.Forwards = batch
 	}
 	if len(fwdrs) == 0 {
 		return errors.New("no valid forwarders after parse")
 	}
 
-	p.fwdrs.Store(&fwdrs)
-	gen := p.gen.Add(1)
+	if p.checker == nil {
+		for _, f := range added {
+			f.Enable()
+		}
+	}
+	next := newRoster(fwdrs, old)
+	p.current.Store(next)
 	p.wrrMu.Lock()
 	p.wrrCurr = make(map[*rule.Forwarder]int)
 	p.wrrMu.Unlock()
-
-	retired := 0
-	for _, stale := range reusable {
-		for _, f := range stale {
-			if cancel, ok := p.loops[f]; ok {
-				cancel()
-				delete(p.loops, f)
-			}
+	for _, f := range reusable {
+		if cancel, ok := p.loops[f]; ok {
+			cancel()
+			delete(p.loops, f)
 		}
-		closeForwarders(stale)
-		retired += len(stale)
+		closeForwarders([]*rule.Forwarder{f})
 	}
-	for _, f := range added {
-		if p.checker == nil {
-			f.Enable()
-			continue
+	if p.checker != nil {
+		for _, f := range added {
+			ctx, cancel := context.WithCancel(context.Background())
+			p.loops[f] = cancel
+			go p.checkLoop(ctx, f, next.meta[f])
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		p.loops[f] = cancel
-		go p.checkLoop(ctx, f, p.checker)
 	}
-
 	xlog.Infof("[pool] gen=%d loaded %d nodes (%d new, %d retired), strategy=%s, dial-retries=%d, check every %ds",
-		gen, len(fwdrs), len(added), retired, p.strategy.Strategy, p.dialRetries, p.strategy.CheckInterval)
+		next.gen, len(fwdrs), len(added), len(reusable), p.strategy.Strategy, p.dialRetries, p.strategy.CheckInterval)
 	return nil
 }
 
@@ -217,31 +254,18 @@ func closeForwarders(forwarders []*rule.Forwarder) {
 	}
 }
 
-// list is the current forwarders.
-func (p *HotPool) list() []*rule.Forwarder {
-	if l := p.fwdrs.Load(); l != nil {
-		return *l
-	}
-	return nil
-}
+func (p *HotPool) list() []*rule.Forwarder { return p.current.Load().all }
 
-func countEnabled(fwdrs []*rule.Forwarder) int {
-	n := 0
-	for _, f := range fwdrs {
-		if f.Enabled() {
-			n++
-		}
-	}
-	return n
-}
-
-// logStatus runs inside Enable and Disable, so it must not take a lock they may be called under.
 func (p *HotPool) logStatus(fw *rule.Forwarder) {
-	fwdrs := p.list()
+	r := p.current.Load()
+	if _, ok := r.meta[fw]; !ok {
+		return
+	}
+	r.invalidate()
 	if fw.Enabled() {
-		xlog.Infof("[状态] %s 开启 (%d/%d)", fw.Addr(), countEnabled(fwdrs), len(fwdrs))
+		xlog.Infof("[状态] %s 开启", fw.Addr())
 	} else {
-		xlog.Warnf("[状态] %s 关闭 (%d/%d)", fw.Addr(), countEnabled(fwdrs), len(fwdrs))
+		xlog.Warnf("[状态] %s 关闭", fw.Addr())
 	}
 }
 
@@ -252,6 +276,10 @@ func (p *HotPool) logStatus(fw *rule.Forwarder) {
 var noForwarder = &rule.Forwarder{}
 
 func (p *HotPool) Dial(network, addr string) (net.Conn, proxy.Dialer, error) {
+	return p.DialContext(context.Background(), network, addr)
+}
+
+func (p *HotPool) DialContext(ctx context.Context, network, addr string) (net.Conn, proxy.Dialer, error) {
 	retries := p.dialRetries
 	if retries <= 0 {
 		retries = 1
@@ -269,7 +297,10 @@ func (p *HotPool) Dial(network, addr string) (net.Conn, proxy.Dialer, error) {
 		tried[d] = struct{}{}
 		last = d
 
-		c, err := d.Dial(network, addr)
+		if err := ctx.Err(); err != nil {
+			return nil, last, err
+		}
+		c, err := dialForward(ctx, d, network, addr)
 		if err == nil {
 			p.dialOK.Add(1)
 			if i > 0 {
@@ -350,16 +381,21 @@ func (p *HotPool) Record(dialer proxy.Dialer, success bool) {
 }
 
 func (p *HotPool) nextExcluding(dstAddr string, tried map[*rule.Forwarder]struct{}) *rule.Forwarder {
-	// nodes that pass health checks, or every node when none does
-	list := p.list()
-	up := countEnabled(list)
-	cands := make([]*rule.Forwarder, 0, len(list))
-	for _, f := range list {
-		if _, ok := tried[f]; !ok && (up == 0 || f.Enabled()) {
-			cands = append(cands, f)
-		}
+	r := p.current.Load()
+	cands := r.enabled()
+	// Ordinary unpinned dials retain the last-resort fallback. /pick is strict.
+	if len(cands) == 0 {
+		cands = r.all
 	}
-
+	if len(tried) > 0 {
+		rest := make([]*rule.Forwarder, 0, len(cands))
+		for _, f := range cands {
+			if _, ok := tried[f]; !ok {
+				rest = append(rest, f)
+			}
+		}
+		cands = rest
+	}
 	if len(cands) == 0 {
 		return nil
 	}
@@ -380,7 +416,7 @@ func (p *HotPool) nextExcluding(dstAddr string, tried map[*rule.Forwarder]struct
 		return pickDH(cands, dstAddr)
 	default:
 		i := atomic.AddUint32(&p.index, 1)
-		return cands[int(i)%len(cands)]
+		return cands[int(i%uint32(len(cands)))]
 	}
 }
 
@@ -398,10 +434,7 @@ func pickLHA(list []*rule.Forwarder) *rule.Forwarder {
 }
 
 func (p *HotPool) pickRandom(list []*rule.Forwarder) *rule.Forwarder {
-	p.rngMu.Lock()
-	i := p.rng.Intn(len(list))
-	p.rngMu.Unlock()
-	return list[i]
+	return list[rand.Intn(len(list))]
 }
 
 func (p *HotPool) pickWRR(list []*rule.Forwarder) *rule.Forwarder {
@@ -452,13 +485,13 @@ func pickDH(list []*rule.Forwarder, dstAddr string) *rule.Forwarder {
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(host))
-	return list[int(h.Sum32())%len(list)]
+	return list[int(h.Sum32()%uint32(len(list)))]
 }
 
 // Stats returns total/available/gen (compat).
 func (p *HotPool) Stats() (total, available int, gen uint64) {
-	fwdrs := p.list()
-	return len(fwdrs), countEnabled(fwdrs), p.gen.Load()
+	r := p.current.Load()
+	return len(r.all), len(r.enabled()), r.gen
 }
 
 // Snapshot returns full stats for HTTP /stats.
@@ -484,20 +517,7 @@ func (p *HotPool) Nodes() []NodeStat {
 	fwdrs := p.list()
 	nodes := make([]NodeStat, 0, len(fwdrs))
 	for _, f := range fwdrs {
-		var kinds []string
-		for _, part := range strings.Split(strings.SplitN(f.URL(), "#", 2)[0], ",") {
-			if i := strings.Index(part, "://"); i > 0 {
-				kinds = append(kinds, part[:i])
-			}
-		}
-		nodes = append(nodes, NodeStat{
-			URL:       f.URL(),
-			Addr:      f.Addr(),
-			Kind:      strings.Join(kinds, "+"),
-			Enabled:   f.Enabled(),
-			LatencyMs: f.Latency() / int64(time.Millisecond),
-			Failures:  f.Failures(),
-		})
+		nodes = append(nodes, p.nodeStat(f))
 	}
 	return nodes
 }
@@ -554,7 +574,15 @@ type httpChecker struct {
 }
 
 func (c *httpChecker) Check(dial func(network, addr string) (net.Conn, error)) (time.Duration, error) {
+	return c.check(context.Background(), dial)
+}
+
+func (c *httpChecker) check(ctx context.Context, dial func(string, string) (net.Conn, error)) (time.Duration, error) {
 	start := time.Now()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
+	if err != nil {
+		return 0, err
+	}
 	transport := &http.Transport{
 		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 			return dial(network, addr)
@@ -562,16 +590,14 @@ func (c *httpChecker) Check(dial func(network, addr string) (net.Conn, error)) (
 		DisableKeepAlives: true,
 	}
 	client := &http.Client{Transport: transport, Timeout: c.timeout}
-	resp, err := client.Get(c.url)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
 	defer resp.Body.Close()
 	code := strconvItoa(resp.StatusCode)
 	if c.expect != "" && !strings.Contains(code, c.expect) && !strings.Contains(resp.Status, c.expect) {
-		if c.expect != code {
-			return 0, errors.New("unexpected status: " + resp.Status)
-		}
+		return 0, errors.New("unexpected status: " + resp.Status)
 	}
 	return time.Since(start), nil
 }
@@ -583,19 +609,89 @@ type tcpChecker struct {
 
 func (c *tcpChecker) Check(dial func(network, addr string) (net.Conn, error)) (time.Duration, error) {
 	start := time.Now()
-	conn, err := dial("tcp", c.addr)
-	if err != nil {
-		return 0, err
+	// The caller cancels the handshake on timeout. A legacy dialer may still
+	// finish late, so close its result in the worker, even after Check returns.
+	result := make(chan error, 1)
+	go func() {
+		conn, err := dial("tcp", c.addr)
+		if conn != nil {
+			conn.Close()
+		}
+		result <- err
+	}()
+	timer := time.NewTimer(c.timeout)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return 0, context.DeadlineExceeded
+	case err := <-result:
+		if err != nil {
+			return 0, err
+		}
+		return time.Since(start), nil
 	}
-	conn.Close()
-	return time.Since(start), nil
 }
 
-func (p *HotPool) checkLoop(ctx context.Context, fw *rule.Forwarder, checker Checker) {
+// Probe ties the lifetime of in-flight dials to the check, including HTTP
+// transports that detach their dialing goroutine from the request context.
+func (p *HotPool) Probe(parent context.Context, dial func(context.Context, string, string) (net.Conn, error)) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(parent, time.Duration(p.strategy.CheckTimeout)*time.Second)
+	defer cancel()
+	call := func(network, addr string) (net.Conn, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return dial(ctx, network, addr)
+	}
+	if p.checker == nil {
+		return 0, errors.New("health checks disabled")
+	}
+	if c, ok := p.checker.(*httpChecker); ok {
+		return c.check(ctx, call)
+	}
+	return p.checker.Check(call)
+}
+
+// Only stable categories go into /stats. Never expose raw transport errors,
+// which can include private probe URLs or upstream credentials.
+func checkFailure(err error) string {
+	var dns *net.DNSError
+	var n net.Error
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.As(err, &dns):
+		return "dns"
+	case strings.Contains(msg, "unreachable"), strings.Contains(msg, "no route to host"):
+		return "unreachable"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &n) && n.Timeout(), strings.Contains(msg, "timeout"):
+		return "timeout"
+	case strings.Contains(msg, "unexpected status:"):
+		return "http_status"
+	case strings.Contains(msg, "authentication error"):
+		return "authentication"
+	case strings.Contains(msg, "certificate"):
+		return "certificate"
+	default:
+		return "connection"
+	}
+}
+
+// Failed nodes get a quick second chance. Even a prolonged outage never
+// delays recovery checks beyond the normal interval or ten minutes.
+func recoveryDelay(interval time.Duration, failures int) time.Duration {
+	limit := min(interval, 10*time.Minute)
+	delay := min(30*time.Second, limit)
+	for i := 1; i < failures && delay < limit; i++ {
+		delay = min(limit, delay*2)
+	}
+	return delay
+}
+
+func (p *HotPool) checkLoop(ctx context.Context, fw *rule.Forwarder, info *nodeInfo) {
 	interval := time.Duration(p.strategy.CheckInterval) * time.Second
 	timer := time.NewTimer(0)
 	defer timer.Stop()
-	wait := 1
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -606,21 +702,26 @@ func (p *HotPool) checkLoop(ctx context.Context, fw *rule.Forwarder, checker Che
 			timer.Reset(interval)
 			continue
 		}
-		elapsed, err := checker.Check(fw.Dial)
+		elapsed, err := p.Probe(ctx, func(probe context.Context, network, addr string) (net.Conn, error) {
+			return dialForward(probe, fw, network, addr)
+		})
 		if ctx.Err() != nil {
 			return // a Swap retired the node during the check
 		}
 		if err != nil {
 			xlog.Debugf("[节点检测] %s 失败: %v", fw.Addr(), err)
+			reason := checkFailure(err)
+			info.checkError.Store(&reason)
 			fw.Disable()
-			wait++
-			if wait > 16 {
-				wait = 16
+			if d, ok := fw.Dialer.(interface{ RetireSession() error }); ok {
+				_ = d.RetireSession()
 			}
-			timer.Reset(interval * time.Duration(wait))
+			failures = min(6, failures+1)
+			timer.Reset(recoveryDelay(interval, failures))
 			continue
 		}
-		wait = 1
+		failures = 0
+		info.checkError.Store(nil)
 		samples := p.strategy.CheckLatencySamples
 		if samples <= 1 {
 			fw.SetLatency(int64(elapsed))
@@ -636,6 +737,26 @@ func (p *HotPool) checkLoop(ctx context.Context, fw *rule.Forwarder, checker Che
 		fw.Enable()
 		timer.Reset(interval)
 	}
+}
+
+func validateForwarderChain(chain string) error {
+	for i, hop := range strings.Split(chain, ",") {
+		u, err := url.Parse(strings.TrimSpace(hop))
+		if err != nil {
+			return err
+		}
+		// Only later hops may intentionally omit their upstream endpoint.
+		if i == 0 && u.Hostname() == "" && u.Scheme != "direct" {
+			return errors.New("missing upstream host")
+		}
+		if strings.EqualFold(u.Scheme, "ss") && u.User != nil {
+			pass, _ := u.User.Password()
+			if _, err := sscipher.PickCipher(u.User.Username(), nil, pass); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func strconvItoa(n int) string {

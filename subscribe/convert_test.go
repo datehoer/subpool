@@ -71,3 +71,16 @@ func TestRealityVless(t *testing.T) {
 		t.Fatalf("ws share link: %s", out)
 	}
 }
+
+func TestNativeSS2022Subscription(t *testing.T) {
+	line := "ss2022://2022-blake3-aes-128-gcm:" + base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")) + "@node.test:443"
+	for _, input := range []string{line, line + "#name", base64.StdEncoding.EncodeToString([]byte(line + "\n"))} {
+		nodes, err := ParseAndConvert(input)
+		if err != nil || len(nodes) != 1 || nodes[0] != line {
+			t.Fatalf("native SS2022 not converted, count %d, err %v", len(nodes), err)
+		}
+	}
+	if _, err := ParseAndConvert("ss2022://invalid@node.test:443"); err == nil {
+		t.Fatal("accepted invalid SS2022")
+	}
+}

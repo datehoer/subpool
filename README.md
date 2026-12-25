@@ -99,6 +99,29 @@ curl -s http://127.0.0.1:9090/healthz
 
 On dial failure under any strategy, SubPool retries with another node up to `-dr` times.
 
+### Pin a node
+
+Unpinned requests follow `-s` (use `random` unless you want another strategy). To stick to one exit:
+
+1. `curl -sx http://127.0.0.1:6666 http://whoami.subpool/` or `curl -s http://127.0.0.1:9090/pick` and read `key`
+2. Send that key on later requests: HTTP header `X-Subpool-Pin: <key>`, or proxy username `user+<key>` (SOCKS5 too)
+3. Plain HTTP and CONNECT replies include `X-Subpool-Node` / `X-Subpool-Addr`
+4. Requests without a pin still use the default strategy
+
+Every `/stats` node has a `key`. A pin always uses that node, even if health checks currently mark it down. Python `requests` often omits extra CONNECT headers, so `user+key` is the reliable pin for HTTPS.
+
+### Refresh and recovery
+
+SubPool validates each subscription before replacing its nodes. If a source fails to load or none of its nodes can be initialized, the pool keeps that source's last accepted nodes and quota in memory. Other sources can still update. A partially valid source contributes its valid nodes. The cache lasts until the process exits.
+
+Unpinned `/pick` and `whoami.subpool` requests return HTTP 503 when no healthy nodes remain. An explicit pin can still select a disabled node. Unpinned proxy traffic keeps its last-resort fallback to all nodes.
+
+After a failed check the next attempt starts with a 30-second delay. Delays double up to the shorter of `-ci` and 10 minutes. A successful check restores the normal interval. A failed Hysteria2 check retires the current QUIC session while active streams finish. The next dial establishes a fresh session.
+
+A node's optional `check_error` in `/stats` records the latest failure category (`dns`, `unreachable`, `timeout`, `http_status`, `authentication`, `certificate` or `connection`). The field clears after a successful check. Check the host's IPv6 routing if IPv6-only nodes report `unreachable`.
+
+Shadowsocks 2022 accepts `ss2022://` links in plain and base64 subscriptions, alongside Clash and `ss://` entries. The client sends the destination immediately so the server can speak first.
+
 ### Log levels
 
 - `debug`: node list, every health check, dial failure details
@@ -113,7 +136,8 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### Stats HTTP
 
-- `GET /stats` or `/` — JSON: `pool` (node count, dial success/fail, uptime, …), `subscribe` (time, node count and error of the latest load, and per subscription its traffic and expiry when the panel sends a `subscription-userinfo` header), `watchdog` (the last day of probes) and `nodes` (address, protocol, health, latency; node URLs are left out because they hold credentials)
+- `GET /stats` or `/` — JSON: `pool` (node count, dial success/fail, uptime, …), `subscribe` (time, node count and error of the latest load, and per subscription its traffic and expiry when the panel sends a `subscription-userinfo` header), `watchdog` (the last day of probes) and `nodes` (key, address, protocol, health, latency; node URLs are left out because they hold credentials)
+- `GET /pick` — JSON: one healthy node (`key`, `addr`, `kind`) for pinning
 - `GET /healthz` — `ok` when at least one live node exists
 
 ### Watchdog

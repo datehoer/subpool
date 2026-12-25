@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"os"
@@ -104,21 +105,24 @@ func startWatchdog(conf *Config, hot *pool.HotPool) {
 	wd.mu.Unlock()
 	every := time.Duration(conf.WatchInterval) * time.Second
 	keep := max(1, int(24*time.Hour/every))
-	viaPool := func(network, addr string) (net.Conn, error) {
-		c, _, err := hot.Dial(network, addr)
+	viaPool := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, _, err := hot.DialContext(ctx, network, addr)
 		return c, err
 	}
-	// never cut a probe shorter than the check itself may take
-	viaListener := listenerDial(conf.Listens[0], max(every, time.Duration(conf.Strategy.CheckTimeout)*time.Second))
-	if viaListener == nil {
-		viaListener = viaPool
+	timeout := time.Duration(conf.Strategy.CheckTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	viaListener := viaPool
+	if dial := listenerDial(conf.Listens[0], timeout); dial != nil {
+		viaListener = func(_ context.Context, network, addr string) (net.Conn, error) { return dial(network, addr) }
 	}
 	go func() {
 		for range time.Tick(every) {
 			p := probe{T: time.Now().Unix(), Ms: -1}
-			took, err := check.Check(viaListener)
+			took, err := hot.Probe(context.Background(), viaListener)
 			if err != nil { // a slow node fails one try; a stuck listener fails every one
-				took, err = check.Check(viaListener)
+				took, err = hot.Probe(context.Background(), viaListener)
 			}
 			wedged := false
 			if err == nil {
@@ -126,7 +130,7 @@ func startWatchdog(conf *Config, hot *pool.HotPool) {
 			} else {
 				p.Err = redact.Text(err.Error())
 				if _, avail, _ := hot.Stats(); avail > 0 {
-					_, err := check.Check(viaPool)
+					_, err := hot.Probe(context.Background(), viaPool)
 					wedged = err == nil
 				}
 			}

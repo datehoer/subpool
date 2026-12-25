@@ -10,7 +10,8 @@ l=mixed://:6666
 # f=./nodes.yaml
 
 # 调度: rr | random | wrr | ha | lha | dh
-s=rr
+# 未带 pin 时生效；pin 见 README（X-Subpool-Pin / user+key）
+s=random
 
 # 拨号失败换节点次数
 dr=3

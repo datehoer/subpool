@@ -135,7 +135,7 @@ func looksLikeNodeList(s string) bool {
 
 func looksLikeNode(line string) bool {
 	prefixes := []string{
-		"vmess://", "vless://", "ss://", "ssr://", "trojan://", "hysteria2://", "hy2://",
+		"vmess://", "vless://", "ss://", "ss2022://", "ssr://", "trojan://", "hysteria2://", "hy2://",
 		"socks://", "socks5://", "http://", "https://",
 	}
 	low := strings.ToLower(line)

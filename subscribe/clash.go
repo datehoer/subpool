@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/datehoer/subpool/proxy/ss2022"
 )
 
 // ClashFile is the minimal Clash config we care about (proxies only).
@@ -207,9 +209,18 @@ func clashSS(p ClashProxy) (string, error) {
 	if pass == "" {
 		return "", fmt.Errorf("ss missing password: %s", p.Name)
 	}
+	is2022 := ss2022.IsSupportedMethod(cipher)
+	if !is2022 {
+		if err := checkSSCipher(cipher, pass); err != nil {
+			return "", err
+		}
+	}
 
 	plugin := strings.ToLower(strings.TrimSpace(p.Plugin))
 	if plugin == "" {
+		if is2022 {
+			return formatSS2022URL(cipher, pass, joinHostPort(p.Server, p.Port))
+		}
 		return fmt.Sprintf("ss://%s:%s@%s", cipher, urlUserInfoEscape(pass), joinHostPort(p.Server, p.Port)), nil
 	}
 
@@ -250,6 +261,13 @@ func clashSSSimpleObfs(p ClashProxy, cipher, pass string) (string, error) {
 	}
 	transport.RawQuery = q.Encode()
 
+	if ss2022.IsSupportedMethod(cipher) {
+		ss, err := formatSS2022URL(cipher, pass, "")
+		if err != nil {
+			return "", err
+		}
+		return transport.String() + "," + ss, nil
+	}
 	ss := fmt.Sprintf("ss://%s:%s@", cipher, urlUserInfoEscape(pass))
 	return transport.String() + "," + ss, nil
 }

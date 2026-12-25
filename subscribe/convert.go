@@ -24,6 +24,13 @@ func FormatConvert(line string) (string, error) {
 	switch strings.ToLower(scheme) {
 	case "ss":
 		return convertSS(line)
+	case "ss2022":
+		u, err := url.Parse(line)
+		if err != nil || u.Hostname() == "" || u.Port() == "" {
+			return "", fmt.Errorf("invalid ss2022 endpoint")
+		}
+		password, _ := u.User.Password()
+		return formatSS2022URL(u.User.Username(), password, u.Host)
 	case "ssr":
 		return convertSSR(line)
 	case "vmess":

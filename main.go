@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -8,7 +9,6 @@ import (
 	"time"
 
 	"github.com/fatih/color"
-	"github.com/nadoo/glider/proxy"
 
 	_ "github.com/nadoo/glider/proxy/http"
 	_ "github.com/nadoo/glider/proxy/mixed"
@@ -24,7 +24,9 @@ import (
 
 	_ "github.com/datehoer/subpool/proxy/https"
 	_ "github.com/datehoer/subpool/proxy/hy2"
+	"github.com/datehoer/subpool/proxy/local"
 	_ "github.com/datehoer/subpool/proxy/reality"
+	_ "github.com/datehoer/subpool/proxy/ss2022"
 
 	"github.com/datehoer/subpool/pkg/xlog"
 	"github.com/datehoer/subpool/pool"
@@ -52,19 +54,16 @@ func main() {
 	hot.SetAccessLog(conf.AccessLog)
 	defer hot.Close()
 
-	if err := reload(hot, conf, true); err != nil {
+	if err := reload(hot, conf); err != nil {
 		xlog.Errorf("startup failed: %v", err)
 		os.Exit(1)
 	}
 
 	for _, listen := range conf.Listens {
-		local, err := proxy.ServerFromURL(listen, hot)
-		if err != nil {
+		if err := local.ListenAndServe(listen, hot); err != nil {
 			xlog.Errorf("listen %q: %v", listen, err)
 			os.Exit(1)
 		}
-		go local.ListenAndServe()
-		xlog.Infof("[listen] %s", listen)
 	}
 
 	if conf.StatsAddr != "" {
@@ -80,7 +79,7 @@ func main() {
 			t := time.NewTicker(time.Duration(conf.RefreshInterval) * time.Second)
 			defer t.Stop()
 			for range t.C {
-				if err := reload(hot, conf, false); err != nil {
+				if err := reload(hot, conf); err != nil {
 					xlog.Warnf("[subscribe] refresh failed: %v", err)
 					continue
 				}
@@ -104,18 +103,40 @@ func main() {
 // lastLoad is what each subscription gave at the previous reload; reloads run one at a time.
 var lastLoad []subscribe.Loaded
 
-func reload(hot *pool.HotPool, conf *Config, fatalOnEmpty bool) (err error) {
-	forwards, each, err := subscribe.LoadAll(conf.SubURLs, conf.SubFiles, lastLoad)
-	defer func() { noteRefresh(len(forwards), each, conf, err) }()
+func reload(hot *pool.HotPool, conf *Config) (err error) {
+	_, each, err := subscribe.LoadAll(conf.SubURLs, conf.SubFiles, lastLoad)
+	defer func() {
+		total, _, _ := hot.Stats()
+		noteRefresh(total, each, conf, err)
+	}()
 	if err != nil {
 		return err
 	}
-	lastLoad = each
-	if xlog.CurrentLevel() <= xlog.Debug {
-		for _, f := range forwards {
-			xlog.Debugf("[subscribe] node: %s", f)
+	batches := make([]pool.SourceBatch, len(each))
+	for i, l := range each {
+		batches[i].Forwards = l.Forwards
+		if i < len(lastLoad) {
+			batches[i].Previous = lastLoad[i].Forwards
 		}
 	}
-	xlog.Infof("[subscribe] parsed %d forwarders", len(forwards))
-	return hot.Swap(forwards)
+	err = hot.SwapSources(batches)
+	for i, b := range batches {
+		each[i].Forwards = b.Forwards
+		if b.Retained {
+			each[i].Quota = lastLoad[i].Quota
+		}
+		if b.Rejected > 0 && (b.Retained || len(b.Forwards) == 0) {
+			each[i].Err = errors.New("no usable forwarders after validation")
+		}
+		if each[i].Err != nil {
+			xlog.Warnf("[subscribe] source %d failed (kept %d nodes)", i+1, len(b.Forwards))
+		}
+	}
+	if err != nil {
+		return err
+	}
+	// Advance only after publication. Failed sources already carry their
+	// last accepted nodes and quota alongside this refresh's error.
+	lastLoad = each
+	return nil
 }

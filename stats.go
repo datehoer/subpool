@@ -61,9 +61,9 @@ func noteRefresh(nodes int, each []subscribe.Loaded, conf *Config, err error) {
 	}
 }
 
-// startStatsServer serves JSON stats on GET / and GET /stats: pool counters, the latest
+// statsHandler serves JSON stats on GET / and GET /stats: pool counters, the latest
 // subscription load, the watchdog's probes and every node (without its URL, which holds credentials).
-func startStatsServer(addr string, hot *pool.HotPool, conf *Config) {
+func statsHandler(hot *pool.HotPool, conf *Config) http.Handler {
 	mux := http.NewServeMux()
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" && r.URL.Path != "/stats" {
@@ -111,7 +111,26 @@ func startStatsServer(addr string, hot *pool.HotPool, conf *Config) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	mux.HandleFunc("/pick", func(w http.ResponseWriter, r *http.Request) {
+		f := hot.PickEnabled()
+		if f == nil {
+			http.Error(w, "no healthy nodes", http.StatusServiceUnavailable)
+			return
+		}
+		n := hot.Stat(f)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Subpool-Node", n.Key)
+		w.Header().Set("X-Subpool-Addr", n.Addr)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"key": n.Key, "addr": n.Addr, "kind": n.Kind, "enabled": n.Enabled, "latency_ms": n.LatencyMs,
+		})
+	})
 
+	return mux
+}
+
+func startStatsServer(addr string, hot *pool.HotPool, conf *Config) {
+	mux := statsHandler(hot, conf)
 	xlog.Infof("[stats] listening on http://%s/stats", addr)
 	go func() {
 		if err := http.ListenAndServe(addr, mux); err != nil {

@@ -99,6 +99,29 @@ curl -s http://127.0.0.1:9090/healthz
 
 任意策略下 Dial 失败会按 `-dr` 换节点重试。
 
+### 钉死某一个节点
+
+默认请求按 `-s` 调度（建议 `random`）。需要固定出口时：
+
+1. `curl -sx http://127.0.0.1:6666 http://whoami.subpool/` 或 `curl -s http://127.0.0.1:9090/pick` 拿到 `key`
+2. 之后带上 pin：HTTP 头 `X-Subpool-Pin: <key>`，或代理用户名 `user+<key>`（SOCKS5 同样）
+3. 明文 HTTP 和 CONNECT 的响应头会带回 `X-Subpool-Node` / `X-Subpool-Addr`
+4. 不带 pin 的请求仍走默认调度，互不影响
+
+`/stats` 的每个 node 都有 `key`。pin 始终走该节点，即使健康检查暂时把它标成不可用。
+
+### 订阅刷新与故障恢复
+
+每个订阅单独验证。下载失败、解析失败或全部节点初始化失败时，保留该订阅上次成功加载的节点和流量信息，其他订阅正常更新。部分节点有效时只加载有效节点。缓存保存在内存中，重启后清空。
+
+没有健康节点时，未指定 Pin 的 `/pick` 和 `whoami.subpool` 返回 HTTP 503。显式指定 Pin 仍可选择停用节点。普通代理流量在没有健康节点时仍会尝试全部节点。
+
+探测失败后，首次重试最多等待 30 秒，之后等待时间逐次翻倍，上限取 `-ci` 和 10 分钟中的较短值。成功后恢复正常检测间隔。Hysteria2 探测失败时，旧 QUIC 会话上的传输可以继续，新拨号会创建新会话。
+
+`/stats` 的节点字段 `check_error` 仅展示最近的探测失败类别，成功后清除。可见类别包括 `dns`、`unreachable`、`timeout`、`http_status`、`authentication`、`certificate` 和 `connection`。如果仅有 IPv6 地址的节点显示 `unreachable`，请检查运行主机的 IPv6 路由。
+
+Shadowsocks 2022 支持 Clash、`ss://` 和明文或 Base64 列表中的 `ss2022://` 链接。连接建立时立即发送目标地址，支持由服务端先发送欢迎消息的协议。
+
 ### 日志级别
 
 - `debug`：节点列表、每次健康检查、拨号失败细节
@@ -113,7 +136,8 @@ INFO [access] tcp api.ipify.org:443 via node.example:443 ok 120ms tries=1
 
 ### 统计 HTTP
 
-- `GET /stats` 或 `/` — JSON：`pool`（节点数、拨号成功/失败、uptime…）、`subscribe`（最近一次加载订阅的时间、节点数和错误；面板发了 `subscription-userinfo` 头时还有每个订阅的流量和到期时间）、`watchdog`（最近一天的探测结果）、`nodes`（地址、协议、健康状态、延迟；节点 URL 含密码，不输出）
+- `GET /stats` 或 `/` — JSON：`pool`（节点数、拨号成功/失败、uptime…）、`subscribe`（最近一次加载订阅的时间、节点数和错误；面板发了 `subscription-userinfo` 头时还有每个订阅的流量和到期时间）、`watchdog`（最近一天的探测结果）、`nodes`（key、地址、协议、健康状态、延迟；节点 URL 含密码，不输出）
+- `GET /pick` — JSON：随机一个存活节点（`key` / `addr` / `kind`），用来钉死
 - `GET /healthz` — 有存活节点则 `ok`
 
 ### 看门狗
